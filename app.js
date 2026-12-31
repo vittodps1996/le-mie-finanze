@@ -260,23 +260,32 @@ function csv(text){const rows=[];let r=[],c='',quote=false;text=text.replace(/^\
   if(quote){if(ch==='"'){if(text[i+1]==='"'){c+='"';i++}else quote=false}else c+=ch}
   else if(ch==='"')quote=true;else if(ch===sep){r.push(c);c=''}else if(ch==='\n'){r.push(c);rows.push(r);r=[];c=''}else if(ch!=='\r')c+=ch}
  if(c||r.length){r.push(c);rows.push(r)}return rows}
-function pdate(s){s=s.trim();let m;if(m=s.match(/^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{4}|\d{2})(?!\d)/))return `${m[3].length===2?'20'+m[3]:m[3]}-${m[2].padStart(2,'0')}-${m[1].padStart(2,'0')}`;
+const MESI=['gen','feb','mar','apr','mag','giu','lug','ago','set','ott','nov','dic'];
+function pdate(s){s=s.trim();let m;if(m=s.toLowerCase().match(/^(\d{1,2})\s+([a-z]{3})[a-z]*\.?\s+(\d{4})/)){const k=MESI.indexOf(m[2]);if(k>=0)return `${m[3]}-${String(k+1).padStart(2,'0')}-${m[1].padStart(2,'0')}`}
+ if(m=s.match(/^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{4}|\d{2})(?!\d)/))return `${m[3].length===2?'20'+m[3]:m[3]}-${m[2].padStart(2,'0')}-${m[1].padStart(2,'0')}`;
  if(/^\d{4}-\d\d-\d\d/.test(s))return s.slice(0,10);const d=new Date(s);return isNaN(d)?null:iso(d)}
 const merchant=s=>s.toLowerCase().replace(/ - [^ ]*\d[^ ]*$/,'').trim();
 function learn(t){if(t.type==='debt'){const m=t.desc.toLowerCase();if(!m)return;S.rules=S.rules.filter(r=>r.match!==m);S.rules.unshift({match:m,exact:true,type:'debt',debt:t.debt,cat:t.cat,dir:'out'});return}const match=merchant(t.desc);S.rules=S.rules.filter(r=>r.match!==match);S.rules.unshift({match,cat:t.cat,type:t.type,to:t.to,from:t.type==='transfer'&&t.acc,dir:t.dir})}
+const hit=(d,m)=>m.length>4?d.includes(m):new RegExp('(^|[^a-zà-ù0-9])'+m.replace(/[^a-zà-ù0-9 ]/g,'\\$&')+'($|[^a-zà-ù0-9])').test(d);
+/* first guess for well-known names, used only when no choice was learned */
+const NOTI=[[/\b(temu|amazon|media ?world|unieuro|zalando|shein|ikea|decathlon|ebay)\b/,'Acquisti'],[/\b(tim|iliad|vodafone|windtre|wind tre|fastweb|enel|eni plenitude|google one|netflix|spotify)\b/,'Casa e bollette'],[/\b(conad|coop|esselunga|lidl|eurospin|carrefour|despar|supermercato|panificio)\b/,'Spesa alimentare'],[/\bfarmacia\b/,'Salute'],[/\b(trenitalia|italo|autostrade|telepass|q8|tamoil|ryanair)\b/,'Trasporti e viaggi'],[/\b(ristorante|pizzeria|trattoria|bar|mcdonald.?s)\b/,'Ristoranti e svago']];
 function classify(desc,signed,account){
  const d=desc.toLowerCase(),dir=signed<0?'out':'in';
- const rule=S.rules.find(r=>(!r.dir||r.dir===dir)&&(r.exact?d===r.match:d.includes(r.match)));
+ const rule=S.rules.find(r=>(!r.dir||r.dir===dir)&&(r.exact?d===r.match:hit(d,r.match)));
  if(rule?.type==='debt'&&dir==='out'&&debtOf(rule.debt))return {type:'debt',debt:rule.debt,acc:account,cat:'Rate e debiti'};
  if(rule&&rule.type!=='debt'){if(rule.type==='transfer'&&rule.to){const other=dir==='out'?rule.to:(rule.from||rule.to);if(other!==account&&acc(other))return dir==='out'?{type:'transfer',acc:account,to:other,cat:rule.cat}:{type:'transfer',acc:other,to:account,cat:rule.cat}}
   else if(rule.type!=='transfer')return rule.type==='income'&&dir==='out'?{type:'expense',acc:account,cat:'Altro / Commissioni',unsure:true}:{type:dir==='in'&&rule.type==='expense'?'expense':rule.type,acc:account,cat:rule.cat,refund:dir==='in'&&rule.type==='expense'}}
+ const top=dir==='in'&&/^(ricarica di \*|top-?up)/.test(d)&&S.accounts.find(a=>a.id!==account&&a.type==='current');
+ if(top)return {type:'transfer',acc:top.id,to:account,cat:'Giroconto',unsure:true};
+ const known=NOTI.find(k=>k[0].test(d)&&S.categories.some(c=>c.name===k[1]));
+ if(known)return {type:'expense',acc:account,cat:known[1],refund:dir==='in'};
  return {type:dir==='out'?'expense':'income',acc:account,cat:dir==='out'?'Altro / Commissioni':'Altre entrate',unsure:true}}
 function parseStatement(text,account,flip){
- const rows=csv(text),h=rows.findIndex(r=>r.some(c=>/^((completed |started |transaction )?date|data( .*)?)$/i.test(c.trim()))&&r.some(c=>/amount|importo|^\s*(entrate|accredit|avere)/i.test(c)));
+ const rows=csv(text),h=rows.findIndex(r=>r.some(c=>/^((completed |started |transaction )?date|data( .*)?)$/i.test(c.trim()))&&r.some(c=>/amount|importo|denaro in entrata|money in|^\s*(entrate|accredit|avere)/i.test(c)));
  if(h<0)throw Error('servono le colonne Data e Importo (oppure Entrate e Uscite).');
  const head=rows[h].map(c=>c.trim().toLowerCase()),col=re=>head.findIndex(c=>re.test(c));
- const iD=[/^date$/,/^completed date$/,/^started date$/,/^transaction date$/,/^data (contabile|operazione|registrazione|di completamento)/,/^data$/,/^data /].map(col).find(i=>i>=0),iC=col(/^(currency|valuta|divisa)$/),iS=col(/^(state|stato)$/),iF=col(/^(fee|costo)$/),iIn=col(/^(entrate|accredit|avere)/),iOut=col(/^(uscite|addebit|dare)/),iA=col(/^(amount|importo)/),iX=col(/description|merchant|payee|reference|descrizione|causale/),iT=col(/^time$/),iB=col(/^balance$/),n={},out=[];
- for(const r of rows.slice(h+1)){if(iC>=0&&/^[A-Z]{3}$/.test((r[iC]||'').trim())&&r[iC].trim()!=='EUR')continue;if(iS>=0&&!/complet|contabil|esegui/i.test(r[iS]||''))continue;
+ const iD=[/^date$/,/^completed date$/,/^started date$/,/^transaction date$/,/^data (contabile|operazione|registrazione|di completamento)/,/^data$/,/^data /].map(col).find(i=>i>=0),iC=col(/^(currency|valuta|divisa)$/),iS=col(/^(state|stato)$/),iF=col(/^(fee|costo)$/),iIn=col(/^(entrate|accredit|avere)/),iOut=col(/^(uscite|addebit|dare)/),iA=col(/^(amount|importo|denaro in entrata\/uscita)/),iX=col(/description|merchant|payee|reference|descrizione|causale/),iT=col(/^time$/),rv=col(/denaro in entrata\/uscita/),iB=rv>=0?col(/^saldo$/):col(/^balance$/),n={},out=[];
+ for(const r of rows.slice(h+1)){if(rv>=0){if(/^-{3,}$/.test((r[0]||'').trim())){if(out.length)break;continue}if(/[£$]|\b(?!EUR)[A-Z]{3}\b/.test(r[rv]||''))continue}if(iC>=0&&/^[A-Z]{3}$/.test((r[iC]||'').trim())&&r[iC].trim()!=='EUR')continue;if(iS>=0&&!/complet|contabil|esegui/i.test(r[iS]||''))continue;
   const date=pdate((r[iD]||'').split(' ').length===2&&/:/.test(r[iD])?r[iD].split(' ')[0]:r[iD]||'');let raw=iA>=0?num(r[iA]||''):Math.abs(num(r[iIn]||'')||0)-Math.abs(num(r[iOut]||'')||0);if(raw!=null&&iF>=0)raw=r2(raw-(num(r[iF])||0));if(!date||raw==null||raw===0)continue;
   const signed=flip?-raw:raw,desc=(r[iX]||'').replace(/&amp;/g,'&').trim();
   let key=iB>=0?`${account}|${date}|${r[iT]||''}|${signed}|${num(r[iB])}`:`${account}|${date}|${desc}|${signed}`;
@@ -295,24 +304,35 @@ function importStart(){
  <label style="display:flex;gap:10px;align-items:center"><input type="checkbox" id="flip"> Le spese sono numeri positivi (alcune carte di credito)</label><button class="p" id="ok">Scegli il file CSV</button>`);
  $('#ok').onclick=()=>{const a=$('#a').value,flip=$('#flip').checked;pick('.csv,text/csv',t=>review(mergeInfo(parseStatement(t,a,flip)),a))};
 }
+/* the same transfer may already be there from the other account's statement */
+const twin=x=>x.type==='transfer'&&S.tx.find(t=>t.type==='transfer'&&t.key&&!t.twin&&!t.key.startsWith(x.key.split('|')[0]+'|')&&t.acc===x.acc&&t.to===x.to&&Math.abs(t.amt-x.amt)<.005&&Math.abs(new Date(t.date)-new Date(x.date))<=3*864e5);
 function review(items,account){
  const fresh=items.filter(x=>!x.dup&&!x.match),dups=items.filter(x=>x.dup).length,matched=items.filter(x=>x.match);
- const debtOpts=x=>x.type==='income'?'':(S.debts||[]).map(d=>`<option value="debt:${d.id}" ${x.debt===d.id?'selected':''}>Debito: ${esc(d.name)}</option>`).join('');
- const kinds=x=>x.type==='transfer'?['transfer','saving']:x.type==='income'?['income','adjust']:['expense'];
- sheet('Controlla prima di aggiungere',`<p><small>${items.length} righe: ${fresh.length} nuove, ${dups} già importate, ${matched.length} già inserite a mano.${fresh.some(x=>x.old)?' Le righe senza spunta sono precedenti alla data di inizio.':''}</small></p>
- ${fresh.map((x,i)=>`<div class="row" style="cursor:default"><input type="checkbox" data-i="${i}" ${x.old?'':'checked'}><div><div style="display:flex;justify-content:space-between;gap:8px"><span class="t">${esc(x.desc)}</span><span class="amt ${x.dir==='in'?'good':''}">${x.dir==='in'?'+':'−'}${eur(Math.abs(x.amt))}</span></div>
- <small class="${x.unsure?'bad':''}">${nice(x.date)}${x.type==='transfer'?' · da '+esc(acc(x.acc).name)+' → '+esc(acc(x.to).name):''}${x.unsure?' · da controllare':''}</small>${x.type==='transfer'?'':`<select data-c="${i}">${catOpts(x.cat,x.type==='debt'?['expense']:kinds(x))}${debtOpts(x)}</select>`}</div></div>`).join('')}
+ const pickOf=x=>x.type==='debt'?'debt:'+x.debt:x.type==='transfer'?'move:'+(x.dir==='in'?x.acc:x.to):x.cat,start=fresh.map(pickOf);
+ const choices=x=>{const v=pickOf(x);return catOpts(v,x.dir==='out'?['expense']:x.type==='expense'?['expense','income']:['income','adjust'])+(x.dir==='out'?opts((S.debts||[]).map(d=>['debt:'+d.id,'Debito: '+d.name]),v):'')+opts(S.accounts.filter(a=>a.id!==account).map(a=>['move:'+a.id,(x.dir==='in'?'Spostamento da: ':'Spostamento a: ')+a.name]),v)};
+ const setPick=(x,v)=>{const n=Math.abs(x.amt);delete x.debt;delete x.to;x.acc=account;x.amt=n;
+  if(v.startsWith('debt:'))Object.assign(x,{type:'debt',debt:v.slice(5),cat:'Rate e debiti'});
+  else if(v.startsWith('move:'))Object.assign(x,{type:'transfer',cat:'Giroconto'},x.dir==='in'?{acc:v.slice(5),to:account}:{to:v.slice(5)});
+  else{x.cat=v;x.type=x.dir==='out'||cat(v).kind==='expense'?'expense':'income';if(x.dir==='in'&&x.type==='expense')x.amt=-n}};
+ sheet('Controlla prima di aggiungere',`<p><small>${items.length} righe: ${fresh.length} nuove, ${dups} già importate, ${matched.length} già inserite a mano. Se cambi una voce, cambiano anche le altre con lo stesso nome.${fresh.some(x=>x.old)?' Le righe precedenti alla data di inizio entrano nello storico senza cambiare il saldo.':''}</small></p>
+ ${fresh.length?'<button class="g" id="all" style="margin-bottom:8px">Togli tutte le spunte</button>':''}
+ ${fresh.map((x,i)=>`<div class="row" style="cursor:default"><input type="checkbox" data-i="${i}" checked><div><div style="display:flex;justify-content:space-between;gap:8px"><span class="t">${esc(x.desc)}</span><span class="amt ${x.dir==='in'?'good':''}">${x.dir==='in'?'+':'−'}${eur(Math.abs(x.amt))}</span></div>
+ <small class="${x.unsure?'bad':''}">${nice(x.date)}${x.unsure?' · da controllare':''}</small><select data-c="${i}">${choices(x)}</select></div></div>`).join('')}
  <button class="p" id="ok">Aggiungi le righe spuntate</button>`);
+ const boxes=$$('[data-i]'),sel=$$('[data-c]'),hand=new Set();
+ sel.forEach((s,i)=>s.onchange=()=>{hand.add(i);sel.forEach((o,k)=>{if(!hand.has(k)&&fresh[k].desc===fresh[i].desc&&fresh[k].dir===fresh[i].dir)o.value=s.value})});
+ if(fresh.length)$('#all').onclick=()=>{const on=!boxes.some(c=>c.checked);boxes.forEach(c=>c.checked=on);$('#all').textContent=on?'Togli tutte le spunte':'Spunta tutte'};
  $('#ok').onclick=()=>{
-  $$('[data-c]').forEach(s=>{const x=fresh[s.dataset.c],v=s.value;if(v.startsWith('debt:')){if(x.debt!==v.slice(5)){Object.assign(x,{type:'debt',debt:v.slice(5),cat:'Rate e debiti'});learn(x)}}else if(v!==x.cat){if(x.type==='debt'){x.type='expense';delete x.debt}x.cat=v;learn(x)}});
-  const chosen=$$('[data-i]').filter(c=>c.checked).map(c=>fresh[c.dataset.i]);
+  sel.forEach((s,i)=>{if(s.value&&s.value!==start[i]){setPick(fresh[i],s.value);learn(fresh[i])}});
+  const ticked=boxes.filter(c=>c.checked).map(c=>fresh[c.dataset.i]),chosen=[];
+  for(const x of ticked){const w=twin(x);if(w){w.twin=true;S.seen.push(x.key)}else chosen.push(x)}
   for(const x of chosen){const{unsure,refund,old,balance,time,...t}=x;if(old)t.h=true;S.tx.push(autoTag(t))}
   for(const x of matched){const t=S.tx.find(t=>t.id===x.match);if(t){t.key=x.key;if(t.intFor)t.amt=Math.abs(x.amt)}}
   save();
   const withBal=items.filter(x=>x.balance!=null);let note='';
   if(withBal.length){const last=withBal.reduce((a,b)=>(b.date+b.time)>=(a.date+a.time)?b:a),a=acc(account),now=bal(a);
    if(Math.abs(now-last.balance)>.009&&confirm(`L’estratto conto finisce con ${eur(last.balance)}, ma l’app mostra ${eur(now)} per ${a.name}. Usare il saldo dell’estratto?`)){a.opening=Math.round((a.opening+last.balance-now)*100)/100;save()}}
-  close();alert(`Movimenti aggiunti: ${chosen.length}.`+note)};
+  close();alert(`Movimenti aggiunti: ${chosen.length}.${ticked.length>chosen.length?` Già presenti dall’altro conto: ${ticked.length-chosen.length}.`:''}`+note)};
 }
 document.addEventListener('click',e=>{
  const el=e.target.closest('[data-do],[data-tab],[data-tx],[data-cat],[data-acc],[data-rec],[data-editrec],[data-tag]');if(!el)return;const x=el.dataset;
