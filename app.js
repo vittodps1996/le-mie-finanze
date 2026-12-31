@@ -378,7 +378,7 @@ function review(items,account){
   else{x.cat=v;x.type=x.dir==='out'||cat(v).kind==='expense'?'expense':'income';if(x.dir==='in'&&x.type==='expense')x.amt=-n}};
  sheet('Controlla prima di aggiungere',`<p><small>${items.length} righe: ${fresh.length} nuove, ${dups} già importate, ${matched.length} già inserite a mano. Se cambi una voce, cambiano anche le altre con lo stesso nome.${fresh.some(x=>x.old)?' Le righe precedenti alla data di inizio entrano nello storico senza cambiare il saldo.':''}</small></p>
  ${fresh.length?'<button class="g" id="all" style="margin-bottom:8px">Togli tutte le spunte</button>':''}
- ${fresh.map((x,i)=>`<div class="row" style="cursor:default"><input type="checkbox" data-i="${i}" checked><div><div style="display:flex;justify-content:space-between;gap:8px"><span class="t">${esc(x.desc)}</span><span class="amt ${x.dir==='in'?'good':''}">${x.dir==='in'?'+':'−'}${eur(Math.abs(x.amt))}</span></div>
+ ${fresh.map((x,i)=>`<div class="row" style="cursor:default"><input type="checkbox" data-i="${i}" checked><div style="flex:1;min-width:0"><div style="display:flex;justify-content:space-between;gap:8px"><span class="t" style="white-space:normal;overflow-wrap:anywhere;min-width:0">${esc(x.desc)}</span><span class="amt ${x.dir==='in'?'good':''}">${x.dir==='in'?'+':'−'}${eur(Math.abs(x.amt))}</span></div>
  <small class="${x.unsure?'bad':''}">${nice(x.date)}${x.unsure?' · da controllare':''}</small><select data-c="${i}">${choices(x)}</select></div></div>`).join('')}
  <button class="p" id="ok">Aggiungi le righe spuntate</button>`);
  const boxes=$$('[data-i]'),sel=$$('[data-c]'),hand=new Set();
