@@ -238,7 +238,7 @@ function editRec(r,preset){
  D.innerHTML='';draw();
 }
 function settings(){
- sheet('Impostazioni',`<button class="p" data-do="import">Importa estratto conto (CSV)</button><button class="g" data-do="backup">Fai una copia di sicurezza</button><button class="g" data-do="load">Ripristina una copia</button><button class="g x" data-do="erase">Cancella tutto da questo telefono</button>
+ sheet('Impostazioni',`<button class="p" data-do="import">Importa estratto conto (CSV o XLS)</button><button class="g" data-do="backup">Fai una copia di sicurezza</button><button class="g" data-do="load">Ripristina una copia</button><button class="g x" data-do="erase">Cancella tutto da questo telefono</button>
  <p style="margin-top:12px"><small>${S.tx.length} movimenti. Ultima copia: ${S.backup?new Date(S.backup).toLocaleDateString('it-IT'):'mai'}.</small></p>`);
 }
 async function backup(){
@@ -247,13 +247,72 @@ async function backup(){
   else{const a=document.createElement('a');a.href=URL.createObjectURL(file);a.download=file.name;a.click()}
   S.backup=now;save();S.changed=now;localStorage.setItem(KEY,JSON.stringify(S));if(D.open)D.close();render()}catch(e){}
 }
-function pick(accept,fn){const f=$('#file');f.accept=accept;f.value='';f.onchange=()=>{const x=f.files[0];if(x)x.arrayBuffer().then(b=>{try{return new TextDecoder('utf-8',{fatal:true}).decode(b)}catch(e){return new TextDecoder('windows-1252').decode(b)}}).then(fn).catch(e=>alert('Non riesco a leggere il file: '+e.message))};f.click()}
+function pick(accept,fn){const f=$('#file');f.accept=accept;f.value='';f.onchange=()=>{const x=f.files[0];if(x)x.arrayBuffer().then(b=>{if(new DataView(b).byteLength>512&&new DataView(b).getUint32(0)===0xD0CF11E0)return xlsRows(b);try{return new TextDecoder('utf-8',{fatal:true}).decode(b)}catch(e){return new TextDecoder('windows-1252').decode(b)}}).then(fn).catch(e=>alert('Non riesco a leggere il file: '+e.message))};f.click()}
 function load(text){
  const d=JSON.parse(text);if(!d.accounts||!d.tx||!d.categories)throw Error('non è una copia di Le mie finanze');
  if(S&&!confirm('Sostituire tutti i dati di questo telefono con questo file?'))return;
  S=d;S.seen=S.seen||[];save();post();if(D.open)D.close();tab='home';render();
 }
-/* ---------- CSV import ---------- */
+/* ---------- Excel 97-2003 (.xls) ---------- */
+function xlsRows(buf){
+ const u=new Uint8Array(buf),v=new DataView(buf),w=(d,o)=>d.getUint16(o,true),l=(d,o)=>d.getUint32(o,true);
+ const size=1<<w(v,30),at=i=>(i+1)*size,difat=[];
+ for(let i=0;i<109;i++)difat.push(l(v,76+i*4));
+ for(let s=l(v,68),n=l(v,72);n>0&&s<0xFFFFFFF0;n--){for(let i=0;i<size/4-1;i++)difat.push(l(v,at(s)+i*4));s=l(v,at(s)+size-4)}
+ const fat=[];for(const s of difat.slice(0,l(v,44)))for(let i=0;i<size/4;i++)fat.push(l(v,at(s)+i*4));
+ const join=a=>{const o=new Uint8Array(a.reduce((n,x)=>n+x.length,0));let p=0;for(const x of a){o.set(x,p);p+=x.length}return o};
+ const chain=s=>{const a=[];while(s<0xFFFFFFF0&&a.length<=fat.length){a.push(u.subarray(at(s),at(s)+size));s=fat[s]}return join(a)};
+ const dir=chain(l(v,48)),dv=new DataView(dir.buffer),entries=[];
+ for(let o=0;o+128<=dir.length;o+=128){let name='';for(let i=0;i<w(dv,o+64)-2;i+=2)name+=String.fromCharCode(w(dv,o+i));entries.push({name,start:l(dv,o+116),size:l(dv,o+120)})}
+ const e=entries.find(x=>x.name==='Workbook');if(!e)throw Error('questo file Excel non è in un formato che so leggere.');
+ let book;
+ if(e.size>=4096)book=chain(e.start).subarray(0,e.size);
+ else{const mini=chain(entries[0].start),t=chain(l(v,60)),tv=new DataView(t.buffer),a=[];for(let s=e.start;s<0xFFFFFFF0&&a.length<64;s=l(tv,s*4))a.push(mini.subarray(s*64,s*64+64));book=join(a).subarray(0,e.size)}
+ const d=new DataView(book.buffer,book.byteOffset,book.byteLength),recs=[];
+ for(let o=0;o+4<=book.length;){const id=w(d,o),n=w(d,o+2);recs.push({id,o,p:o+4,n});o+=4+n}
+ const str=(p,short)=>{const n=short?book[p]:w(d,p);p+=short?1:2;const f=book[p++];if(f&8)p+=2;if(f&4)p+=4;let s='';for(let i=0;i<n;i++)s+=String.fromCharCode(f&1?w(d,p+i*2):book[p+i]);return s};
+ const sst=[],formats={},xf=[];let sheet=null,base1904=false;
+ for(let k=0;k<recs.length&&recs[k].id!==0x0A;k++){const r=recs[k];
+  if(r.id===0x85&&sheet==null)sheet=l(d,r.p);
+  else if(r.id===0x22)base1904=w(d,r.p)===1;
+  else if(r.id===0x41E)formats[w(d,r.p)]=str(r.p+2);
+  else if(r.id===0xE0)xf.push(w(d,r.p+2));
+  else if(r.id===0xFC){ /* shared strings, possibly split over several records */
+   const parts=[r];while(recs[k+1]?.id===0x3C)parts.push(recs[++k]);
+   let i=0,p=r.p+8,end=r.p+r.n;
+   const next=()=>{const x=parts[++i];p=x.p;end=x.p+x.n};
+   const byte=()=>{if(p>=end)next();return book[p++]},two=()=>byte()|byte()<<8;
+   for(let n=l(d,r.p+4);n>0;n--){let len=two(),f=byte(),s='';const rich=f&8?two():0,ext=f&4?two()+two()*65536:0;
+    while(len--){if(p>=end){next();f=(f&~1)|(book[p++]&1)}s+=String.fromCharCode(f&1?two():byte())}
+    for(let j=rich*4+ext;j>0;j--)byte();sst.push(s)}}}
+ const isDate=x=>{const f=xf[x];return(f>=14&&f<=17)||f===22||/[dy]/i.test((formats[f]||'').replace(/"[^"]*"|\[[^\]]*\]|\\./g,''))};
+ const rows=[],set=(r,c,val)=>{(rows[r]=rows[r]||[])[c]=val};
+ const number=(r,c,x,n)=>set(r,c,isDate(x)?new Date(Date.UTC(1899,11,30)+(Math.floor(n)+(base1904?1462:0))*864e5).toISOString().slice(0,10):String(Math.round(n*100)/100).replace('.',','));
+ const rk=p=>{const x=l(d,p);let n;if(x&2)n=d.getInt32(p,true)>>2;else{const t=new DataView(new ArrayBuffer(8));t.setUint32(4,x&~3,true);n=t.getFloat64(0,true)}return x&1?n/100:n};
+ for(let k=recs.findIndex(r=>r.o===sheet),last;k>=0&&k<recs.length&&recs[k].id!==0x0A;k++){const{id,p,n}=recs[k],row=()=>w(d,p),col=()=>w(d,p+2),x=()=>w(d,p+4);
+  if(id===0xFD)set(row(),col(),sst[l(d,p+6)]);
+  else if(id===0x204)set(row(),col(),str(p+6));
+  else if(id===0x203)number(row(),col(),x(),d.getFloat64(p+6,true));
+  else if(id===0x27E)number(row(),col(),x(),rk(p+6));
+  else if(id===0xBD)for(let i=0;i<(n-6)/6;i++)number(row(),col()+i,w(d,p+4+i*6),rk(p+6+i*6));
+  else if(id===0x06){if(w(d,p+12)!==0xFFFF)number(row(),col(),x(),d.getFloat64(p+6,true));else last=[row(),col()]}
+  else if(id===0x207&&last)set(...last,str(p))}
+ return Array.from(rows,r=>Array.from(r||[],c=>c??''))}
+/* Italian bank statements: keep the name that matters, drop card numbers and reference codes */
+function pulisci(raw){
+ const s=raw.replace(/\s+/g,' ').replace(/ ?CARTA N\. ?[\d*]+.*$/i,'').trim();let m,date=null;
+ if(m=s.match(/^(PAGAMENTO|PRELIEVO)\b.*? DEL (\d\d)\/(\d\d)\/(\d\d) .*?C\/O (.+)$/i)){date=`20${m[4]}-${m[3]}-${m[2]}`;return{date,desc:(m[1].toUpperCase()==='PRELIEVO'?'Prelievo contanti ':'')+m[5]}}
+ const note=()=>{const n=s.match(/Cro: ?\S+ (.+)$/i);return n?' – '+n[1]:''};
+ if(m=s.match(/^(?:ADDEBITO BONIFICO DA HOME BANKING|VS DISPOSIZIONE DI BONIFICO) (.+?) Bonifico Disposto/i))return{date,desc:'Bonifico a '+m[1]+note()};
+ if(m=s.match(/^BONIFICO A VOSTRO FAVORE (.+?) (?:Data |Cod\.)/i))return{date,desc:'Bonifico da '+m[1]};
+ if(/^PAGAMENTO UTENZA/i.test(s)&&(m=s.match(/.*BENEFICIARIO (.+)$/i)||s.match(/a favore di (.+?) (?:PAGOPA|N\.DOC)/i)))return{date,desc:m[1]};
+ if(m=s.match(/^ADDEBITO DIRETTO .*?\bIT\d{2}\w{8,} (.+?) - /i))return{date,desc:(/\bRATA\b/i.test(s)?'Rata ':'Addebito ')+m[1]};
+ if(/^ACCREDITO PENSIONE/i.test(s))return{date,desc:'Accredito pensione'};
+ if(/^IMPOSTA DI BOLLO/i.test(s))return{date,desc:'Imposta di bollo'};
+ return{date,desc:s}}
+/* the category printed by the bank, when it says something useful */
+const BANCA={'food spesa':'Spesa alimentare','farmacia':'Salute','utenze domestiche e personali':'Casa e bollette','prodotti e servizi per la casa':'Casa e bollette','commissioni bancarie':'Altro / Commissioni','tasse':'Altro / Commissioni','shopping':'Acquisti','stipendio/pensione':'Stipendio o pensione','altri bonus o versamenti in entrata':'Altre entrate'};
+/* ---------- statement import ---------- */
 function csv(text){const rows=[];let r=[],c='',quote=false;text=text.replace(/^\uFEFF/,'');
  const head=text.split('\n').slice(0,15).join(''),sep=head.split(';').length>head.split(',').length?';':',';
  for(let i=0;i<text.length;i++){const ch=text[i];
@@ -269,7 +328,7 @@ function learn(t){if(t.type==='debt'){const m=t.desc.toLowerCase();if(!m)return;
 const hit=(d,m)=>m.length>4?d.includes(m):new RegExp('(^|[^a-zà-ù0-9])'+m.replace(/[^a-zà-ù0-9 ]/g,'\\$&')+'($|[^a-zà-ù0-9])').test(d);
 /* first guess for well-known names, used only when no choice was learned */
 const NOTI=[[/\b(temu|amazon|media ?world|unieuro|zalando|shein|ikea|decathlon|ebay)\b/,'Acquisti'],[/\b(tim|iliad|vodafone|windtre|wind tre|fastweb|enel|eni plenitude|google one|netflix|spotify)\b/,'Casa e bollette'],[/\b(conad|coop|esselunga|lidl|eurospin|carrefour|despar|supermercato|panificio)\b/,'Spesa alimentare'],[/\bfarmacia\b/,'Salute'],[/\b(trenitalia|italo|autostrade|telepass|q8|tamoil|ryanair)\b/,'Trasporti e viaggi'],[/\b(ristorante|pizzeria|trattoria|bar|mcdonald.?s)\b/,'Ristoranti e svago']];
-function classify(desc,signed,account){
+function classify(desc,signed,account,bank){
  const d=desc.toLowerCase(),dir=signed<0?'out':'in';
  const rule=S.rules.find(r=>(!r.dir||r.dir===dir)&&(r.exact?d===r.match:hit(d,r.match)));
  if(rule?.type==='debt'&&dir==='out'&&debtOf(rule.debt))return {type:'debt',debt:rule.debt,acc:account,cat:'Rate e debiti'};
@@ -279,18 +338,21 @@ function classify(desc,signed,account){
  if(top)return {type:'transfer',acc:top.id,to:account,cat:'Giroconto',unsure:true};
  const known=NOTI.find(k=>k[0].test(d)&&S.categories.some(c=>c.name===k[1]));
  if(known)return {type:'expense',acc:account,cat:known[1],refund:dir==='in'};
+ const theirs=BANCA[(bank||'').trim().toLowerCase()],kind=S.categories.find(c=>c.name===theirs)?.kind;
+ if(kind===(dir==='out'?'expense':'income'))return {type:kind,acc:account,cat:theirs};
  return {type:dir==='out'?'expense':'income',acc:account,cat:dir==='out'?'Altro / Commissioni':'Altre entrate',unsure:true}}
 function parseStatement(text,account,flip){
- const rows=csv(text),h=rows.findIndex(r=>r.some(c=>/^((completed |started |transaction )?date|data( .*)?)$/i.test(c.trim()))&&r.some(c=>/amount|importo|denaro in entrata|money in|^\s*(entrate|accredit|avere)/i.test(c)));
+ const rows=Array.isArray(text)?text:csv(text),h=rows.findIndex(r=>r.some(c=>/^((completed |started |transaction )?date|data( .*)?)$/i.test(c.trim()))&&r.some(c=>/amount|importo|denaro in entrata|money in|^\s*(entrate|accredit|avere)/i.test(c)));
  if(h<0)throw Error('servono le colonne Data e Importo (oppure Entrate e Uscite).');
  const head=rows[h].map(c=>c.trim().toLowerCase()),col=re=>head.findIndex(c=>re.test(c));
- const iD=[/^date$/,/^completed date$/,/^started date$/,/^transaction date$/,/^data (contabile|operazione|registrazione|di completamento)/,/^data$/,/^data /].map(col).find(i=>i>=0),iC=col(/^(currency|valuta|divisa)$/),iS=col(/^(state|stato)$/),iF=col(/^(fee|costo)$/),iIn=col(/^(entrate|accredit|avere)/),iOut=col(/^(uscite|addebit|dare)/),iA=col(/^(amount|importo|denaro in entrata\/uscita)/),iX=col(/description|merchant|payee|reference|descrizione|causale/),iT=col(/^time$/),rv=col(/denaro in entrata\/uscita/),iB=rv>=0?col(/^saldo$/):col(/^balance$/),n={},out=[];
+ const iD=[/^date$/,/^completed date$/,/^started date$/,/^transaction date$/,/^data (contabile|operazione|registrazione|di completamento)/,/^data$/,/^data /].map(col).find(i=>i>=0),iC=[/^divisa$/,/^(currency|valuta)$/].map(col).find(i=>i>=0)??-1,iS=col(/^(state|stato)$/),iF=col(/^(fee|costo)$/),iIn=col(/^(entrate|accredit|avere)/),iOut=col(/^(uscite|addebit|dare)/),iA=col(/^(amount|importo|denaro in entrata\/uscita)/),iX=[/description|merchant|payee|descrizione/,/reference|causale/].map(col).find(i=>i>=0)??-1,iK=col(/^categoria$/),iT=col(/^time$/),rv=col(/denaro in entrata\/uscita/),iB=rv>=0?col(/^saldo$/):col(/^balance$/),n={},out=[];
  for(const r of rows.slice(h+1)){if(rv>=0){if(/^-{3,}$/.test((r[0]||'').trim())){if(out.length)break;continue}if(/[£$]|\b(?!EUR)[A-Z]{3}\b/.test(r[rv]||''))continue}if(iC>=0&&/^[A-Z]{3}$/.test((r[iC]||'').trim())&&r[iC].trim()!=='EUR')continue;if(iS>=0&&!/complet|contabil|esegui/i.test(r[iS]||''))continue;
-  const date=pdate((r[iD]||'').split(' ').length===2&&/:/.test(r[iD])?r[iD].split(' ')[0]:r[iD]||'');let raw=iA>=0?num(r[iA]||''):Math.abs(num(r[iIn]||'')||0)-Math.abs(num(r[iOut]||'')||0);if(raw!=null&&iF>=0)raw=r2(raw-(num(r[iF])||0));if(!date||raw==null||raw===0)continue;
-  const signed=flip?-raw:raw,desc=(r[iX]||'').replace(/&amp;/g,'&').trim();
+  let date=pdate((r[iD]||'').split(' ').length===2&&/:/.test(r[iD])?r[iD].split(' ')[0]:r[iD]||'');let raw=iA>=0?num(r[iA]||''):Math.abs(num(r[iIn]||'')||0)-Math.abs(num(r[iOut]||'')||0);if(raw!=null&&iF>=0)raw=r2(raw-(num(r[iF])||0));if(!date||raw==null||raw===0)continue;
+  const signed=flip?-raw:raw,info=pulisci((r[iX]||'').replace(/&amp;/g,'&')),desc=info.desc;
+  date=info.date||date;
   let key=iB>=0?`${account}|${date}|${r[iT]||''}|${signed}|${num(r[iB])}`:`${account}|${date}|${desc}|${signed}`;
   if(iB<0){n[key]=(n[key]||0)+1;key+='|'+n[key]}
-  const c=classify(desc,signed,account);
+  const c=classify(desc,signed,account,r[iK]);
   out.push({id:uid(),...c,amt:c.refund?-Math.abs(signed):Math.abs(signed),desc,date,dir:signed<0?'out':'in',key,balance:iB>=0?num(r[iB]):null,time:r[iT]||''})}
  return out}
 function mergeInfo(items){const known=new Set([...S.tx.map(t=>t.key).filter(Boolean),...S.seen]),used=new Set();
@@ -301,8 +363,8 @@ function mergeInfo(items){const known=new Set([...S.tx.map(t=>t.key).filter(Bool
   if(m){used.add(m.id);return{...x,match:m.id}}return{...x,old:x.date<S.cutover}})}
 function importStart(){
  sheet('Importa estratto conto',`<label>Di quale conto è l’estratto?</label><select id="a">${accOpts(S.accounts[0].id)}</select>
- <label style="display:flex;gap:10px;align-items:center"><input type="checkbox" id="flip"> Le spese sono numeri positivi (alcune carte di credito)</label><button class="p" id="ok">Scegli il file CSV</button>`);
- $('#ok').onclick=()=>{const a=$('#a').value,flip=$('#flip').checked;pick('.csv,text/csv',t=>review(mergeInfo(parseStatement(t,a,flip)),a))};
+ <label style="display:flex;gap:10px;align-items:center"><input type="checkbox" id="flip"> Le spese sono numeri positivi (alcune carte di credito)</label><button class="p" id="ok">Scegli il file (CSV o XLS)</button>`);
+ $('#ok').onclick=()=>{const a=$('#a').value,flip=$('#flip').checked;pick('.csv,.xls,text/csv,application/vnd.ms-excel',t=>review(mergeInfo(parseStatement(t,a,flip)),a))};
 }
 /* the same transfer may already be there from the other account's statement */
 const twin=x=>x.type==='transfer'&&S.tx.find(t=>t.type==='transfer'&&t.key&&!t.twin&&!t.key.startsWith(x.key.split('|')[0]+'|')&&t.acc===x.acc&&t.to===x.to&&Math.abs(t.amt-x.amt)<.005&&Math.abs(new Date(t.date)-new Date(x.date))<=3*864e5);
